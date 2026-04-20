@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>单背景（整张滚动）+ 强化视差三层前景</title>
+<style>
+  :root{
+    /* 距离缩放对比更强：近处更大、远处更小 */
+    --near-factor: 1.35;  /* 原 1.15 */
+    --far-factor:  0.65;  /* 原 0.85 */
+
+    /* 全局视差位移倍增器（越大位移越明显） */
+    --parallax-mult: 2; /* 可试 1.4~2.2 */
+  }
+
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0;
+    background:#0b1020; /* 仅在图片未加载时短暂可见 */
+    color:#e2e8f0;
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, "PingFang SC", "Microsoft YaHei", Arial, sans-serif;
+    overflow-x:hidden;
+  }
+
+  /* ===== 背景一：整张显示，不缩放动画，不裁切（超出高度可滚动看到） ===== */
+  .stage{ position: relative; }
+  /* 用 <img> 而不是 background，确保页面高度==图片高度 */
+  .bg{
+    display:block;
+    width:100vw;   /* 铺满页面宽度 */
+    height:auto;   /* 保持原比例 */
+    user-select:none;
+    -webkit-user-drag:none;
+  }
+
+  /* ===== 三张透明 PNG：随机缩小 & 随机摆放 + 强化视差 + 距离缩放 ===== */
+  .layers{
+    position: fixed; inset:0;
+    pointer-events:none;
+    z-index:2; /* 盖在背景图上方 */
+  }
+  .layer{
+    position:absolute;
+    left: var(--x, 50%);   /* JS 写入百分比锚点 */
+    top:  var(--y, 50%);
+    transform: translate(-50%, -50%);
+    transform-origin:center;
+    will-change: transform, opacity;
+    max-width: min(32vw, 520px);  /* 强化版：上限更大 */
+    opacity:.98;
+    filter: drop-shadow(0 6px 18px rgba(0,0,0,.25));
+  }
+
+  /* 低运动偏好：仅保留静态随机排布 */
+  @media (prefers-reduced-motion: reduce){
+    .layer{ transition:none; }
+  }
+</style>
+</head>
+<body>
+
+  <!-- 背景一：整张图，随页面自然滚动（不做缩放动画） -->
+  <section class="stage">
+    <img class="bg" src="images/windows_xp_bliss-wide.jpg" alt="背景图">
+  </section>
+
+  <!-- 仅保留的 3 个透明 PNG（替换为你的本地素材） -->
+  <div class="layers">
+    <img class="layer layer--a" src="images/door-01.png" alt="">
+    <img class="layer layer--b" src="images/baby.png" alt="">
+    <img class="layer layer--c" src="images/AdobeStock_1332415619-04.png" alt="">
+  </div>
+
+<script>
+(() => {
+  const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const layers = Array.from(document.querySelectorAll('.layer'));
+
+  /* ========== 初始化：随机位置、基础缩放、深度、旋转（强化范围） ========== */
+  function randomizeLayers(){
+    layers.forEach((el, idx) => {
+      // 避免贴边：x ∈ [15%, 85%]，y ∈ [18%, 82%]
+      const x = rand(15, 85);
+      const y = rand(18, 82);
+      el.style.setProperty('--x', x.toFixed(2) + '%');
+      el.style.setProperty('--y', y.toFixed(2) + '%');
+
+      // 基础随机缩放（缩小，靠近中心会被进一步放大）
+      el.dataset.baseScale = rand(0.3, 0.7).toFixed(3);
+
+      // 视差深度：更大 → 位移更明显（强化：0.18~0.42）
+      el.dataset.depth = rand(0.1, 0.5).toFixed(3);
+
+      // 旋转范围略放宽（±10°）
+      el.dataset.rotate = rand(-90, 90).toFixed(2);
+
+      // 稳定层级
+      el.style.zIndex = String(10 + idx);
+    });
+  }
+
+  /* ========== 帧更新：强化视差位移 + 非线性距离缩放 ========== */
+  function updateLayers(){
+    const vh = window.innerHeight;
+    const centerY = vh / 2;
+
+    const near = parseFloat(getCSS('--near-factor', 1.35));
+    const far  = parseFloat(getCSS('--far-factor',  0.65));
+    const parallaxMult = parseFloat(getCSS('--parallax-mult', 1.8));
+
+    layers.forEach(el => {
+      const depth = parseFloat(el.dataset.depth) || 0.12;
+      const base  = parseFloat(el.dataset.baseScale) || 0.55;
+      const rot   = parseFloat(el.dataset.rotate) || 0;
+
+      // 视差位移：全局倍增器让位移更明显
+      const translateY = prefersReduced ? 0 : -window.scrollY * depth * parallaxMult;
+
+      // 元素锚点（百分比→像素）
+      const yPct = parseFloat(getComputedStyle(el).getPropertyValue('--y')) || 50;
+      const anchorY = vh * (yPct / 100);
+
+      // 与视窗中心的距离 → 非线性曲线（靠近中心时更急剧放大）
+      const visibleY = anchorY + translateY;
+      const maxDist = vh * 0.85;
+      const dist = Math.min(Math.abs(visibleY - centerY), maxDist);
+      const raw = 1 - dist / maxDist;                // 0（远）→1（近）
+      const curved = Math.pow(Math.max(0, Math.min(raw, 1)), 2.0); // 指数>1 更陡
+
+      // 动态缩放：越近越接近 near，越远越接近 far（再乘基础随机缩放）
+      const dynamic = lerp(far, near, curved);
+      const scale = base * dynamic;
+
+      el.style.transform =
+        `translate(-50%, calc(-50% + ${translateY.toFixed(1)}px)) rotate(${rot}deg) scale(${scale.toFixed(3)})`;
+      el.style.opacity = (0.75 + curved * 0.25).toFixed(3);
+    });
+  }
+
+  /* ========== 帧调度 ========== */
+  let ticking = false;
+  function onScrollOrResize(){
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      updateLayers();
+      ticking = false;
+    });
+  }
+
+  window.addEventListener('scroll', onScrollOrResize, { passive:true });
+  window.addEventListener('resize', onScrollOrResize);
+  window.addEventListener('load', () => {
+    randomizeLayers();
+    onScrollOrResize();
+  }, { once:true });
+
+  /* ========== 小工具 ========== */
+  function rand(min, max){ return Math.random()*(max-min) + min; }
+  function lerp(a,b,t){ return a + (b - a) * t; }
+  function getCSS(name, fallback){
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+})();
+</script>
+</body>
+</html>
